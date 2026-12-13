@@ -16,7 +16,6 @@ public partial class ShellViewModel : ObservableObject, IShellCoordinator
 {
     private readonly LaunchService _launch;
     private readonly ISettingsService _settings;
-    private readonly MultiInstanceManager _multiInstance;
     private readonly InstanceTracker _tracker;
     private readonly AutoReconnectService _autoReconnect;
     private readonly IRobloxGamesService _games;
@@ -48,7 +47,6 @@ public partial class ShellViewModel : ObservableObject, IShellCoordinator
     {
         _launch = launch;
         _settings = settings;
-        _multiInstance = multiInstance;
         _tracker = tracker;
         _autoReconnect = autoReconnect;
         _games = games;
@@ -105,7 +103,7 @@ public partial class ShellViewModel : ObservableObject, IShellCoordinator
     public OperationsViewModel Operations { get; }
 
     public string AppVersion =>
-        "v" + (Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.1.5");
+        "v" + (Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.1.6");
 
     public string ClientsRunningText => AccountList.ClientsRunningText;
 
@@ -222,24 +220,16 @@ public partial class ShellViewModel : ObservableObject, IShellCoordinator
                 return;
             }
 
-            int starting = accounts.Count(account => !_tracker.IsRunning(account.Id));
-            if (NeedsOwnWindows(starting, _tracker.RunningCount) && _settings.Settings.MultiInstanceEnabled)
-            {
-                _multiInstance.TryApply(true);
-                MultiInstancePreparation preparation = await Task.Run(_multiInstance.PrepareForLaunch);
-                if (!preparation.IsReady)
-                {
-                    Notify(NotificationId.MultiInstanceUnavailable, NotificationKind.Error,
-                        "Only one window at a time",
-                        DescribeBlockedClients(preparation.BlockedProcessIds));
-                }
-            }
-
             AccountList.ClearLaunchStages();
             var progress = new InlineProgress<LaunchProgress>(OnLaunchProgress);
             LaunchSummary summary = await _launch.LaunchAsync(accounts, target, ResolveVersion, progress, cts.Token);
             Notify(NotificationId.LaunchComplete, summary.Failed == 0 ? NotificationKind.Success : NotificationKind.Error,
                 summary.Failed == 0 ? "Launch complete" : "Launch finished with errors", Describe(summary));
+        }
+        catch (LaunchBlockedException ex)
+        {
+            Notify(NotificationId.MultiInstanceUnavailable, NotificationKind.Error,
+                "Only one window at a time", ex.Message);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
@@ -315,18 +305,6 @@ public partial class ShellViewModel : ObservableObject, IShellCoordinator
         Notify(NotificationId.ServerHop, NotificationKind.Info, "Switching servers",
             accounts.Count == 1 ? "Moving 1 account to another server." : $"Moving {accounts.Count} accounts to another server.");
         await LaunchAsync(accounts, ServerTarget.ByJob(current.PlaceId, next.JobId));
-    }
-
-    internal static bool NeedsOwnWindows(int starting, int alreadyRunning) =>
-        starting > 0 && starting + alreadyRunning > 1;
-
-    internal static string DescribeBlockedClients(IReadOnlyList<int> processIds)
-    {
-        string which = processIds.Count == 1
-            ? $"A Roblox process (PID {processIds[0]})"
-            : $"{processIds.Count} Roblox processes (PID {string.Join(", ", processIds)})";
-        return $"{which} can't be changed by Instance Manager, usually because it was started as administrator. " +
-               "Extra accounts would close it. End RobloxPlayerBeta.exe in Task Manager (or run Instance Manager as administrator) and launch again.";
     }
 
     internal static PublicServer? PickServer(IReadOnlyList<PublicServer> servers, int seats, string? currentJobId)

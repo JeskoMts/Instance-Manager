@@ -2,6 +2,20 @@
 
 Every release of Instance Manager, newest first. Each entry starts with a short summary, followed by what is new, what changed and what was fixed. Downloads are on the [releases page](https://github.com/JeskoMts/Instance-Manager/releases).
 
+## [1.1.6](https://github.com/JeskoMts/Instance-Manager/releases/tag/1.1.6) · 2026-12-14
+
+Launching several accounts now gives each client the full pause after the join wait. The launch summary checks which accounts are still running.
+
+### Fixed
+
+- The pause between launches used to start as soon as a window appeared. It now starts after the game joins or the 20-second join wait ends. A reconnect also waits its turn while the queue is busy.
+- "Only one window at a time" used to warn you and then start the next account anyway. The queue now stops before launching if it finds a blocked client. It checks again before each start.
+- A client that never opened a window could count as started after 30 seconds. The app now reports the timeout and leaves the process alone. If an earlier account closes while the next one opens, the summary shows which launch failed.
+
+### Changed
+
+- Roblox Home uses one window. When a launch needs more than one, the app asks you to choose a game or server. It also warns you if Multi-instance is off.
+
 ## [1.1.5](https://github.com/JeskoMts/Instance-Manager/releases/tag/1.1.5) · 2026-11-09
 
 Several accounts run side by side again on Roblox 0.746, and the "Only one window at a time" warning no longer appears after a restart.

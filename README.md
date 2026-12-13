@@ -27,7 +27,7 @@ The app runs entirely on your PC. It has no account system of its own, no server
 |---|---|
 | Accounts and groups | Any number of accounts with nicknames and notes, colored groups that launch with one click, and a check that marks expired logins. |
 | Launching | Accounts start one after another into a public game, a specific server or a private server, with live status for each row. |
-| Several clients at once | Every account keeps its own Roblox window, because the app holds the objects Roblox uses to allow only one client. |
+| Several clients at once | Choose a game or server to launch several accounts. Roblox Home uses a single window. |
 | Auto Reconnect | An account that is kicked, disconnected or crashes is started again in the same game. Leaving a game yourself doesn't count. |
 | Automation | A saved set of accounts and a game starts with one click, or starts and closes on its own at the times and days you pick. |
 | Favorites and games | Your most played games as favorites, and a grid of popular games to pick from. |

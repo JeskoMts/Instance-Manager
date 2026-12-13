@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using InstanceManager.Models;
@@ -27,8 +28,20 @@ public enum LaunchStage
 public readonly record struct LaunchProgress(
     Guid AccountId, LaunchStage Stage, int Index, int Total, string Message, bool RequiresSignIn = false);
 
+internal sealed class LaunchBlockedException(string message) : InvalidOperationException(message);
+
 public sealed class LaunchService
 {
+    internal enum WindowResult { Opened, Exited, TimedOut, Unavailable }
+
+    internal static bool NeedsOwnWindows(int starting, int alreadyRunning) =>
+        starting > 0 && starting + alreadyRunning > 1;
+
+    internal static string? ExtraWindowError(JoinMode mode, bool multiInstanceEnabled) =>
+        !multiInstanceEnabled ? "Multi-instance is off. Only one account can run at a time." :
+        mode == JoinMode.Home ? "Roblox Home uses one window. Select a game or server to launch multiple accounts." :
+        null;
+
     internal static readonly TimeSpan ReadyTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ReadyPollInterval = TimeSpan.FromMilliseconds(250);
     internal static readonly TimeSpan JoinTimeout = TimeSpan.FromSeconds(20);
@@ -79,10 +92,24 @@ public sealed class LaunchService
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(resolveVersion);
 
-        _multiInstance.TryApply(_settings.Settings.MultiInstanceEnabled);
+        ct.ThrowIfCancellationRequested();
+        bool enabled = _settings.Settings.MultiInstanceEnabled;
+        int starting = accounts.Count(account => !_tracker.IsRunning(account.Id));
+        bool multiple = NeedsOwnWindows(starting, _tracker.RunningCount);
+        if (multiple && ExtraWindowError(target.Mode, enabled) is string reason)
+            throw new LaunchBlockedException(reason);
+
+        _multiInstance.TryApply(enabled);
+        if (multiple)
+        {
+            MultiInstancePreparation preparation = await Task.Run(_multiInstance.PrepareForLaunch, ct);
+            if (!preparation.IsReady)
+                throw new LaunchBlockedException(preparation.ErrorMessage);
+        }
 
         int total = accounts.Count;
-        int started = 0, failed = 0, skipped = 0;
+        var started = new List<int>();
+        int failed = 0, skipped = 0;
 
         for (int i = 0; i < total; i++)
             progress?.Report(new LaunchProgress(accounts[i].Id, LaunchStage.Queued, i, total, "Queued"));
@@ -116,17 +143,28 @@ public sealed class LaunchService
                     if (version == null || !version.IsValid)
                         throw new InvalidOperationException("No valid Roblox version for this account.");
 
-                    (Process proc, Task<bool> ready) = await StartInSlotAsync(account, target, version, ct);
-                    _autoReconnect?.RegisterLaunch(account, target, version, proc);
+                    void ReportStage(LaunchStage stage) =>
+                        progress?.Report(new LaunchProgress(account.Id, stage, i, total,
+                            stage == LaunchStage.Joining
+                                ? $"{account.DisplayLabel} is joining the game {position}…"
+                                : $"Waiting for {account.DisplayLabel} to open {position}…"));
 
-                    progress?.Report(new LaunchProgress(account.Id, LaunchStage.WaitingForWindow, i, total,
-                        $"Waiting for {account.DisplayLabel} to open {position}…"));
-                    ok = await ready;
-                    if (!ok)
+                    var (_, ready) = await StartInSlotAsync(account, target, version, ct, ReportStage);
+                    WindowResult result = await ready;
+                    ok = result == WindowResult.Opened;
+                    if (result == WindowResult.Exited)
                     {
                         error = "Roblox closed while starting.";
                         if (attempt == 1)
                             await Task.Delay(RetryPauseMs, ct);
+                    }
+                    else if (!ok)
+                    {
+                        // The process may still be alive. Retrying could replace a slow client.
+                        error = result == WindowResult.TimedOut
+                            ? $"No Roblox window appeared within {ReadyTimeout.TotalSeconds} seconds. Check whether Roblox is still starting."
+                            : "Couldn't check the Roblox window.";
+                        break;
                     }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -141,16 +179,15 @@ public sealed class LaunchService
                 }
             }
 
-            if (ok && _autoReconnect != null && target.Mode != JoinMode.Home)
+            if (ok && !_tracker.IsRunning(account.Id))
             {
-                progress?.Report(new LaunchProgress(account.Id, LaunchStage.Joining, i, total,
-                    $"{account.DisplayLabel} is joining the game {position}…"));
-                await _autoReconnect.WaitForJoinAsync(account.Id, JoinTimeout, ct);
+                ok = false;
+                error = "Roblox closed while starting.";
             }
 
             if (ok)
             {
-                started++;
+                started.Add(i);
                 progress?.Report(new LaunchProgress(account.Id, LaunchStage.Started, i, total,
                     $"{account.DisplayLabel} is running {position}"));
             }
@@ -162,7 +199,27 @@ public sealed class LaunchService
             }
         }
 
-        return new LaunchSummary(started, failed, skipped);
+        // An earlier client can disappear while a later account opens.
+        return FinishBatch(accounts, started, failed, skipped, progress);
+    }
+
+    internal LaunchSummary FinishBatch(IReadOnlyList<Account> accounts, IReadOnlyList<int> started,
+        int failed, int skipped, IProgress<LaunchProgress>? progress)
+    {
+        int running = 0;
+        foreach (int i in started)
+        {
+            Account account = accounts[i];
+            if (_tracker.IsRunning(account.Id))
+            {
+                running++;
+                continue;
+            }
+            failed++;
+            progress?.Report(new LaunchProgress(account.Id, LaunchStage.Failed, i, accounts.Count,
+                $"{account.DisplayLabel}: Roblox closed before the other accounts finished launching."));
+        }
+        return new LaunchSummary(running, failed, skipped);
     }
 
     public async Task<Process?> LaunchOneAsync(
@@ -186,14 +243,26 @@ public sealed class LaunchService
         }
     }
 
-    private async Task<(Process Process, Task<bool> Ready)> StartInSlotAsync(
-        Account account, ServerTarget target, RobloxVersion version, CancellationToken ct)
+    private async Task<(Process Process, Task<WindowResult> Ready)> StartInSlotAsync(
+        Account account, ServerTarget target, RobloxVersion version, CancellationToken ct,
+        Action<LaunchStage>? reportBatchStage = null)
     {
         await _launchSlot.WaitAsync(ct);
         Process proc;
         try
         {
+            if (_tracker.IsRunning(account.Id))
+                throw new InvalidOperationException("This account is already running.");
+            if (_tracker.RunningCount > 0 && ExtraWindowError(target.Mode, _settings.Settings.MultiInstanceEnabled) is string reason)
+                throw new InvalidOperationException(reason);
+
             proc = await LaunchCoreAsync(account, target, version, ct);
+            // Reconnects register their own watcher as soon as LaunchOneAsync returns.
+            if (reportBatchStage != null)
+            {
+                _autoReconnect?.RegisterLaunch(account, target, version, proc);
+                reportBatchStage(LaunchStage.WaitingForWindow);
+            }
         }
         catch
         {
@@ -201,18 +270,26 @@ public sealed class LaunchService
             throw;
         }
 
-        return (proc, SettleThenReleaseAsync(proc, ct));
+        async Task WaitForJoin()
+        {
+            if (reportBatchStage == null || _autoReconnect == null || target.Mode == JoinMode.Home ||
+                !_tracker.IsRunning(account.Id))
+                return;
+            reportBatchStage(LaunchStage.Joining);
+            await _autoReconnect.WaitForJoinAsync(account.Id, JoinTimeout, ct);
+        }
+
+        return (proc, SettleThenReleaseAsync(proc, WaitForJoin, ct));
     }
 
-    private async Task<bool> SettleThenReleaseAsync(Process proc, CancellationToken ct)
+    private async Task<WindowResult> SettleThenReleaseAsync(Process proc, Func<Task> waitForJoin, CancellationToken ct)
     {
         try
         {
-            bool alive = await WaitForWindowAsync(proc, ReadyTimeout, ct).ConfigureAwait(false);
-            int delay = Math.Max(0, _settings.Settings.LaunchDelayMs);
-            if (alive && delay > 0)
-                await Task.Delay(delay, ct).ConfigureAwait(false);
-            return alive;
+            WindowResult result = await WaitForWindowAsync(proc, ReadyTimeout, ct);
+            if (result == WindowResult.Opened)
+                await WaitForJoinAndPauseAsync(waitForJoin, _settings.Settings.LaunchDelayMs, ct);
+            return result;
         }
         finally
         {
@@ -220,7 +297,14 @@ public sealed class LaunchService
         }
     }
 
-    internal static async Task<bool> WaitForWindowAsync(Process process, TimeSpan timeout, CancellationToken ct)
+    internal static async Task WaitForJoinAndPauseAsync(Func<Task> waitForJoin, int delay, CancellationToken ct)
+    {
+        await waitForJoin();
+        if (delay > 0)
+            await Task.Delay(delay, ct);
+    }
+
+    internal static async Task<WindowResult> WaitForWindowAsync(Process process, TimeSpan timeout, CancellationToken ct)
     {
         var clock = Stopwatch.StartNew();
         while (true)
@@ -228,22 +312,22 @@ public sealed class LaunchService
             try
             {
                 if (process.HasExited)
-                    return false;
+                    return WindowResult.Exited;
                 process.Refresh();
                 if (process.MainWindowHandle != IntPtr.Zero)
-                    return true;
+                    return WindowResult.Opened;
             }
             catch (InvalidOperationException)
             {
-                return false;
+                return WindowResult.Exited;
             }
             catch (System.ComponentModel.Win32Exception)
             {
-                return true;
+                return WindowResult.Unavailable;
             }
 
             if (clock.Elapsed >= timeout)
-                return true;
+                return WindowResult.TimedOut;
             await Task.Delay(ReadyPollInterval, ct).ConfigureAwait(false);
         }
     }
@@ -265,7 +349,9 @@ public sealed class LaunchService
             _graphics?.PrepareLaunch(version);
             // Right before the start: end Roblox tray processes (they would take the launch over) and, with
             // multi-instance on, free the single-instance lock so running clients aren't closed by this one.
-            _multiInstance.PrepareForLaunch();
+            MultiInstancePreparation preparation = _multiInstance.PrepareForLaunch();
+            if (!preparation.IsReady)
+                throw new InvalidOperationException(preparation.ErrorMessage);
             return _launcher.Launch(version, url);
         }, ct);
         _tracker.Track(account.Id, proc);

@@ -36,7 +36,7 @@ The launch bar decides where the selected accounts go.
 
 - Game mode takes a game link or a Place ID. Every account joins a public server of that game.
 - Server mode takes a server link, a private server link or a Job ID link and puts every account into that one server. Private server links work in both forms, `roblox.com/share?code=...&type=Server` and the older `roblox.com/games/<id>?privateServerLinkCode=...`, and so do invite links. Roblox opens a share link only for a signed-in account, so the app looks it up with the saved login of one of the accounts you are launching. The app accepts only HTTPS links on Roblox domains and follows at most five redirects.
-- An empty field opens the Roblox home screen.
+- An empty field opens the Roblox home screen for one account. For several accounts, select a game or server.
 
 Select accounts by clicking their rows, with the checkbox in the list header, or by dragging a box over them like on the Windows desktop. Start the box on an empty part of a row or next to the list; the list scrolls along, and Ctrl or Shift keeps what was already selected. Then click Launch. The accounts start one after another. The app waits until each Roblox window is open and has joined the game, then waits the pause from Settings (2 seconds by default) before the next one. Each row shows what its account is doing, and the launch bar shows the progress. Cancel stops the batch after the account that is starting at that moment.
 

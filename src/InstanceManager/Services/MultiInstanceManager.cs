@@ -14,6 +14,10 @@ public readonly record struct MultiInstancePreparation(int TrayProcessesClosed, 
     public static MultiInstancePreparation Nothing { get; } = new(0, 0, Array.Empty<int>());
 
     public bool IsReady => BlockedProcessIds.Count == 0;
+
+    public string ErrorMessage => IsReady ? string.Empty :
+        $"Roblox is already running (PID {string.Join(", ", BlockedProcessIds)}). " +
+        "Launch stopped to avoid closing an existing window. Close Roblox and try again.";
 }
 
 /// <summary>

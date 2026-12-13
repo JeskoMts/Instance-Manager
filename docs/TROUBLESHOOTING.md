@@ -136,13 +136,11 @@ Then the cause is shared. Check that a Roblox version is selected under Settings
 
 ### A second account closes the first one
 
-Roblox allows one client per PC with two named system objects. A new client that finds them tells the old one to quit. Before every launch, Instance Manager closes those objects inside the clients that are already running, so the new one starts as if it were alone. It also ends Roblox's hidden tray process (Roblox starts it with Windows and whenever a game window closes), because that process would otherwise take over the launch.
+Roblox Home uses one window. For several accounts, select a game or server and check Multi-instance under Settings > Launching.
 
-This only fails when a Roblox process can't be changed, which in practice means it was started as administrator. The app then says "Only one window at a time" and names the process. To fix it:
+If "Only one window at a time" lists a process ID, the app stopped that launch to protect an existing window. Finish your game, close Roblox normally and try again.
 
-1. End that `RobloxPlayerBeta.exe` in Task Manager, or run Instance Manager as administrator too.
-2. Close any other account manager or multi-instance tool. Tools that hold the Roblox objects themselves no longer work with Roblox 0.746 and get in the way.
-3. Make sure Multi-instance is on under Settings > Launching, then launch again.
+If the app reports that no window appeared within 30 seconds, check whether Roblox is still starting. The app leaves that process alone. If the first account closes while another opens, the account row shows the error and the summary counts it as failed.
 
 ## Roblox versions
 
